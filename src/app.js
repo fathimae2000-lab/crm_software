@@ -47,14 +47,26 @@ app.use(express.urlencoded({ extended: true }));
 app.use(helmet());
 
 // CORS middleware
+// Dynamic CORS middleware to accept localhost, production, and all Vercel preview domains
 app.use(cors({
-  origin: [
-    'http://localhost:5173',
-    'https://crm-software-frontend-one.vercel.app'
-  ],
+  origin: function (origin, callback) {
+    // Allow requests with no origin (like mobile apps, curl, or server-to-server)
+    if (!origin) return callback(null, true);
+    
+    const allowedOrigins = [
+      'http://localhost:5173',
+      'https://crm-software-frontend-one.vercel.app'
+    ];
+
+    // Check if origin matches allowed list OR is any subdomain on vercel.app
+    if (allowedOrigins.includes(origin) || origin.endsWith('.vercel.app')) {
+      callback(null, true);
+    } else {
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
   credentials: true
 }));
-
 // Logging middleware
 if (env.NODE_ENV === 'development') {
   app.use(morgan('dev'));

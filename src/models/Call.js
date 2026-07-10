@@ -26,6 +26,6 @@ const callSchema = new mongoose.Schema(
     },
   },
   { timestamps: true }
-);
+)
 
 module.exports = mongoose.model("Call", callSchema);
