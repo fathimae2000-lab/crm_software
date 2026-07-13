@@ -134,6 +134,9 @@ const confirmOrder = async (req, res) => {
     }
 
     if (order.status !== 'DRAFT') {
+
+      console.log("Order Number:", order.orderNumber);
+console.log("Current Status:", order.status);
       return res.status(400).json({
         success: false,
         message: 'Only draft orders can be confirmed'
