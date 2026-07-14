@@ -587,4 +587,113 @@ router.get('/:paymentId', protect, async (req, res) => {
   }
 });
 
+// ⭐ Download receipt as PDF — placed BEFORE the generic /:paymentId route
+router.get('/:paymentId/receipt', protect, async (req, res) => {
+  try {
+    const { paymentId } = req.params;
+
+    const payment = await Payment.findById(paymentId)
+      .populate('userId', 'firstName lastName email')
+      .populate({
+        path: 'orderId',
+        select: 'orderNumber contactName contactEmail companyName totalAmount balanceDue'
+      });
+
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment not found' });
+    }
+
+    if (payment.status !== 'COMPLETED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Receipt can only be generated for completed payments'
+      });
+    }
+
+    const order = payment.orderId || {};
+    const receiptNo = payment.receiptNumber || payment.paymentNo || payment._id.toString().slice(-8);
+
+    // Set headers before streaming
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="Receipt-${receiptNo}.pdf"`);
+
+    const doc = new PDFDocument({ size: 'A4', margin: 50 });
+    doc.pipe(res);
+
+    // ── Header ──
+    doc
+      .fontSize(20)
+      .font('Helvetica-Bold')
+      .text('Payment Receipt', { align: 'center' })
+      .moveDown(1.5);
+
+    // ── Receipt meta ──
+    doc.fontSize(10).font('Helvetica').fillColor('#555');
+    doc.text(`Receipt No: ${receiptNo}`);
+    doc.text(`Payment Date: ${payment.paymentDate ? new Date(payment.paymentDate).toLocaleDateString() : 'N/A'}`);
+    doc.text(`Order No: ${order.orderNumber || 'N/A'}`);
+    doc.moveDown(1);
+
+    doc.moveTo(50, doc.y).lineTo(545, doc.y).strokeColor('#e5e7eb').stroke();
+    doc.moveDown(1);
+
+    // ── Bill to ──
+    doc.fillColor('#111').fontSize(12).font('Helvetica-Bold').text('Billed To');
+    doc.fontSize(10).font('Helvetica').fillColor('#555');
+    doc.text(order.contactName || 'N/A');
+    if (order.companyName) doc.text(order.companyName);
+    if (order.contactEmail) doc.text(order.contactEmail);
+    doc.moveDown(1.5);
+
+    // ── Payment details table ──
+    doc.fillColor('#111').fontSize(12).font('Helvetica-Bold').text('Payment Details');
+    doc.moveDown(0.5);
+
+    const rows = [
+      ['Amount Paid', `$${payment.amount?.toFixed(2) || '0.00'}`],
+      ['Method', (payment.method || 'N/A').replace(/_/g, ' ')],
+      ['Reference / TXN ID', payment.reference || payment.transactionId || '—'],
+      ['Status', payment.status],
+      ['Recorded By', payment.userId?.firstName
+        ? `${payment.userId.firstName} ${payment.userId.lastName || ''}`.trim()
+        : 'System'],
+      ['Notes', payment.notes || '—'],
+    ];
+
+    doc.fontSize(10).font('Helvetica');
+    rows.forEach(([label, value]) => {
+      // Keep track of current Y position
+      const currentY = doc.y;
+      
+      // Print the label on the left side
+      doc.fillColor('#888').text(label, 50, currentY, { width: 180 });
+      
+      // Print the value on the right side using the same Y position to prevent overlap
+      doc.fillColor('#111').text(value, 230, currentY, { width: 315 });
+      
+      // Explicitly push the cursor down after each row loop
+      doc.moveDown(0.5);
+    });
+
+    doc.moveDown(1);
+    doc.moveTo(50, doc.y).lineTo(545, doc.y).strokeColor('#e5e7eb').stroke();
+    doc.moveDown(1.5);
+
+    // ── Footer ──
+    doc
+      .fontSize(9)
+      .fillColor('#999')
+      .text('Thank you for your business!', { align: 'center' });
+
+    doc.end();
+  } catch (error) {
+    console.error('❌ Download receipt error:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: error.message });
+    } else {
+      res.end();
+    }
+  }
+});
+
 module.exports = router;

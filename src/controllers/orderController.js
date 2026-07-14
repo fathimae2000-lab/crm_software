@@ -5,6 +5,7 @@ const Activity = require("../models/Activity");
 const Notification = require("../models/Notification");
 const Invoice = require("../models/Invoice");
 const { updateOrderPaymentStatus } = require("../utils/orderHelpers");
+const { updateOrderPaymentStatus, round2, calculateOrderTotals } = require("../utils/orderHelpers");
 
 // Small helper so every controller logs side-effect failures the same way
 // without ever throwing / failing the parent request.
@@ -274,19 +275,9 @@ const updateOrder = async (req, res) => {
 
     // Recalculate totals if line items updated
     if (lineItems && lineItems.length > 0) {
-      let subtotal = 0;
-
-      const updatedLineItems = lineItems.map(item => {
-        const lineTotal = item.quantity * item.unitPrice * (1 - (item.discount || 0) / 100);
-        subtotal += lineTotal;
-        return {
-          ...item,
-          lineTotal
-        };
-      });
-
-      const taxAmount = subtotal * (orderData.taxRate || order.taxRate || 15) / 100;
-      const totalAmount = subtotal + taxAmount;
+      const taxRate = orderData.taxRate || order.taxRate || 15;
+      const { lineItems: updatedLineItems, subtotal, taxAmount, totalAmount } =
+        calculateOrderTotals(lineItems, taxRate);
 
       order.lineItems = updatedLineItems;
       order.subtotal = subtotal;
@@ -300,9 +291,11 @@ const updateOrder = async (req, res) => {
         orderId: order._id,
         status: 'COMPLETED'
       });
-      const amountPaid = payments.reduce((sum, p) => sum + p.amount, 0);
+      const amountPaid = round2(
+        payments.reduce((sum, p) => round2(sum + round2(p.amount)), 0)
+      );
       order.amountPaid = amountPaid;
-      order.balanceDue = totalAmount - amountPaid;
+      order.balanceDue = Math.max(0, round2(totalAmount - amountPaid));
       order.progressPercentage = order.progress;
 
       await order.save(); // core write, must succeed

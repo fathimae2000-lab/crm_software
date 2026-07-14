@@ -19,6 +19,7 @@ const activityRoutes = require('./routes/activity.routes');
 const chatRoutes = require('./routes/chat.routes');
 const emailRouter = require("./routes/email.route");
 const aiSummaryRoutes = require("./routes/aiSummary");
+const callRoutes = require('./routes/callRoutes');
 
 // ============ ATTACHMENT ROUTES ============
 const attachmentRoutes = require('./routes/attachment.routes');
@@ -112,6 +113,8 @@ app.use('/api/invoices', invoiceRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/notifications', notificationRoutes);
+
+app.use('/api/calls', callRoutes);
 
 // ============ ATTACHMENT ROUTES ============
 app.use('/api', attachmentRoutes);
