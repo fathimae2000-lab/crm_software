@@ -88,37 +88,59 @@ async function createNotification(data) {
   }
 }
 
+// Update order payment status
+async function updateOrderPaymentStatus(orderId) {
+  try {
+    const order = await Order.findById(orderId);
+    if (!order) return null;
 
-const updateOrderPaymentStatus = async (orderId) => {
-  const order = await Order.findById(orderId);
-  const payments = await Payment.find({ orderId, status: 'COMPLETED' });
-  
-  const totalPaid = payments.reduce((sum, p) => sum + p.amount, 0);
-  
-  // ── FIX: Round the calculated balance due to 2 decimal places ──
-  let balanceDue = order.totalAmount - totalPaid;
-  balanceDue = Math.round((balanceDue + Number.EPSILON) * 100) / 100;
-  
-  // Safety margin: If the balance is under 1 cent, clear it completely
-  if (Math.abs(balanceDue) <= 0.01) {
-    balanceDue = 0;
+    const payments = await Payment.find({
+      orderId: orderId,
+      status: 'COMPLETED'
+    });
+
+    // Round each payment amount before summing, and round the running
+    // total after every addition. Summing raw floats (even ones that look
+    // like clean 2-decimal values, e.g. 8279.98) can accumulate binary
+    // rounding drift, which then shows up as a phantom balanceDue like
+    // $0.02/$0.03 even after what looks like a "full" payment.
+    const amountPaid = round2(
+      payments.reduce((sum, p) => round2(sum + round2(p.amount)), 0)
+    );
+    const totalAmount = round2(order.totalAmount);
+    const balanceDue = round2(totalAmount - amountPaid);
+
+    let status = order.status;
+
+    // Treat anything within half a cent as fully paid — this is a
+    // tolerance for residual float noise, not a discount. Real unpaid
+    // balances (e.g. 0.02+) still correctly fall through to PARTIAL.
+    if (status !== 'CANCELLED') {
+      if (balanceDue <= 0.005) {
+        status = 'PAID';
+        order.paidAt = new Date();
+      } else if (amountPaid > 0) {
+        status = 'PARTIAL';
+      } else {
+        if (status === 'PARTIAL' || status === 'PAID') {
+          status = order.invoiceNumber ? 'INVOICED' : 'CONFIRMED';
+        }
+      }
+    }
+
+    order.amountPaid = amountPaid;
+    order.balanceDue = Math.max(0, balanceDue);
+    order.status = status;
+    order.progressPercentage = order.progress;
+
+    await order.save();
+    return order;
+  } catch (error) {
+    console.error('Update order payment status error:', error);
+    throw error;
   }
-  
-  order.balanceDue = balanceDue;
-  order.amountPaid = Math.round((totalPaid + Number.EPSILON) * 100) / 100;
-  
-  if (order.balanceDue === 0) {
-    order.status = 'PAID';
-    order.paidAt = new Date();
-  } else if (order.amountPaid > 0) {
-    order.status = 'PARTIAL';
-  } else {
-    order.status = 'INVOICED';
-  }
-  
-  await order.save();
-  return order;
-};
+}
+
 // Create order from deal
 async function createOrderFromDeal(dealId, userId) {
   try {
@@ -579,8 +601,12 @@ function getCustomerEmail(order) {
 }
 
 module.exports = {
+<<<<<<< HEAD
     round2,   
 
+=======
+  // Core functions
+>>>>>>> ddfc6c4dcc1d33df890f3f986a7993f520492920
   generateOrderNumber,
   generateInvoiceNumber,
   generateReceiptNumber,
