@@ -19,10 +19,6 @@ const activityRoutes = require('./routes/activity.routes');
 const chatRoutes = require('./routes/chat.routes');
 const emailRouter = require("./routes/email.route");
 const aiSummaryRoutes = require("./routes/aiSummary");
-<<<<<<< HEAD
-const callRoutes = require('./routes/callRoutes');
-=======
->>>>>>> ddfc6c4dcc1d33df890f3f986a7993f520492920
 
 // ============ ATTACHMENT ROUTES ============
 const attachmentRoutes = require('./routes/attachment.routes');

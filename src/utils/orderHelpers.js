@@ -601,12 +601,7 @@ function getCustomerEmail(order) {
 }
 
 module.exports = {
-<<<<<<< HEAD
-    round2,   
-
-=======
   // Core functions
->>>>>>> ddfc6c4dcc1d33df890f3f986a7993f520492920
   generateOrderNumber,
   generateInvoiceNumber,
   generateReceiptNumber,
