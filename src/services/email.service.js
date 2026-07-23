@@ -2,6 +2,7 @@
 const nodemailer = require('nodemailer');
 const fs = require('fs');
 const path = require('path');
+const axios = require('axios');
 const PDFDocument = require('pdfkit');
 
 class EmailService {
@@ -27,7 +28,13 @@ class EmailService {
           auth: {
             user: process.env.SMTP_USER,
             pass: process.env.SMTP_PASS
-          }
+          },
+          // Without these, a blocked/unreachable SMTP host hangs indefinitely
+          // instead of failing fast — this was the root cause of the 30s
+          // Axios timeout you were seeing on the "New Email" modal.
+          connectionTimeout: 10000, // time to establish the TCP connection
+          greetingTimeout: 10000,   // time to wait for the SMTP greeting
+          socketTimeout: 15000,     // time of inactivity before killing the socket
         });
 
         // Verify connection
@@ -51,6 +58,9 @@ class EmailService {
   }
 
   // ============ CORE EMAIL SENDING ============
+  // Used by automated/system emails (invoices, receipts, notifications) where
+  // falling back to a "mock" send on failure is an acceptable degradation —
+  // e.g. you don't want a payment receipt to crash an order-confirmation flow.
   async sendEmail(mailOptions) {
     // If no transporter, just log the email
     if (!this.transporter) {
@@ -73,6 +83,67 @@ class EmailService {
       console.log(`   Subject: ${mailOptions.subject}`);
       return { messageId: 'mock-' + Date.now(), mock: true };
     }
+  }
+
+  // ============ INTERACTIVE / USER-COMPOSED EMAIL (New Email modal) ============
+  // Unlike sendEmail(), this NEVER silently falls back to a mock success.
+  // When a user hits "Send" in the CRM's email composer, they need to know
+  // immediately if it actually failed — not get a fake success while nothing
+  // was delivered.
+  async sendComposedEmail({ to, subject, body, attachments = [] }) {
+    if (!this.transporter) {
+      throw new Error('Email is not configured on the server (missing SMTP credentials)');
+    }
+
+    // Convert the frontend's attachment shape (from CreateEmailModal.jsx) into
+    // Nodemailer's expected { filename, content } shape.
+    const nodemailerAttachments = [];
+
+    for (const att of attachments) {
+      if (att.source === 'uploaded' && att.content) {
+        // Uploaded files arrive as base64 strings
+        nodemailerAttachments.push({
+          filename: att.name,
+          content: Buffer.from(att.content, 'base64'),
+          contentType: att.type || undefined,
+        });
+      } else if (att.source === 'saved' && att.url) {
+        // Saved attachments are referenced by URL — fetch bytes ourselves
+        // with a short timeout rather than handing Nodemailer a raw URL,
+        // since a slow/unreachable storage host would otherwise hang the send.
+        try {
+          const fileRes = await axios.get(att.url, {
+            responseType: 'arraybuffer',
+            timeout: 10000,
+          });
+          nodemailerAttachments.push({
+            filename: att.name,
+            content: Buffer.from(fileRes.data),
+            contentType: att.type || undefined,
+          });
+        } catch (fetchErr) {
+          console.error(`⚠️ Skipping attachment "${att.name}" — failed to fetch:`, fetchErr.message);
+          // Skip this one attachment rather than failing the whole email
+        }
+      }
+    }
+
+    const html = `<div style="font-family: Arial, sans-serif; white-space: pre-wrap;">${body}</div>`;
+
+    const mailOptions = {
+      from: `"Your CRM Name" <${process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER}>`,
+      to,
+      subject,
+      text: body,
+      html,
+      attachments: nodemailerAttachments,
+    };
+
+    // Let errors propagate — the controller catches them and returns a real
+    // error response to the frontend instead of a fake success.
+    const info = await this.transporter.sendMail(mailOptions);
+    console.log(`✅ Composed email sent to ${to} — MessageId: ${info.messageId}`);
+    return { ...info, attachmentsSent: nodemailerAttachments.length };
   }
 
   // ============ PDF GENERATION ============

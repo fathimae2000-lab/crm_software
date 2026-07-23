@@ -7,61 +7,85 @@ const mongoose = require("mongoose");
 const Email = require("../models/Email");
 const Attachment = require("../models/Attachment");
 
-// ── Email Schema ──
-// Make sure this is in models/Email.model.js
+// ── Resolve credentials, supporting either EMAIL_* or SMTP_* naming ──
+const RESOLVED_USER    = process.env.EMAIL_USER    || process.env.SMTP_USER;
+const RESOLVED_PASS    = process.env.EMAIL_PASS    || process.env.SMTP_PASS;
+const RESOLVED_SERVICE = process.env.EMAIL_SERVICE || process.env.SMTP_SERVICE;
+const RESOLVED_HOST    = process.env.EMAIL_HOST    || process.env.SMTP_HOST || 'smtp.gmail.com';
+const RESOLVED_PORT    = process.env.EMAIL_PORT    || process.env.SMTP_PORT || 587;
+const RESOLVED_SECURE  = (process.env.EMAIL_SECURE ?? process.env.SMTP_SECURE) === 'true'
+  || String(RESOLVED_PORT) === '465';
 
-// ── Configure Nodemailer Transporter ──
+// ── Configure Nodemailer Transporter (built once, reused for every send) ──
 const createTransporter = () => {
-  // For Gmail
-  if (process.env.EMAIL_SERVICE === 'gmail' || !process.env.EMAIL_SERVICE) {
+  const commonTimeouts = {
+    connectionTimeout: 10000, 
+    greetingTimeout: 10000,   
+    socketTimeout: 15000,     
+  };
+
+  if (RESOLVED_SERVICE === 'gmail' || !RESOLVED_SERVICE) {
     return nodemailer.createTransport({
       service: "gmail",
       auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS, // Use App Password for Gmail
+        user: RESOLVED_USER,
+        pass: RESOLVED_PASS,
       },
+      ...commonTimeouts,
     });
   }
-  
-  // For other SMTP services
+
   return nodemailer.createTransport({
-    host: process.env.EMAIL_HOST || 'smtp.gmail.com',
-    port: process.env.EMAIL_PORT || 587,
-    secure: process.env.EMAIL_SECURE === 'true',
+    host: RESOLVED_HOST,
+    port: Number(RESOLVED_PORT),
+    secure: RESOLVED_SECURE,
     auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS
-    }
+      user: RESOLVED_USER,
+      pass: RESOLVED_PASS,
+    },
+    ...commonTimeouts,
   });
 };
 
+const transporter = createTransporter();
+
+transporter.verify((err) => {
+  if (err) {
+    console.error('❌ Email transporter verification failed:', err.message);
+    console.error('   Check EMAIL_USER/EMAIL_PASS (or SMTP_USER/SMTP_PASS) in your .env file.');
+  } else {
+    console.log('✅ Email transporter is ready to send messages');
+  }
+});
+
 // ── Helper: Send email with attachments ──
 const sendEmailWithAttachments = async (to, subject, body, attachments = []) => {
-  const transporter = createTransporter();
-  
+  if (!RESOLVED_USER || !RESOLVED_PASS) {
+    throw new Error(
+      'Email credentials are not configured on the server (EMAIL_USER/EMAIL_PASS or SMTP_USER/SMTP_PASS missing in .env)'
+    );
+  }
+
   const mailOptions = {
-    from: `"CRM App" <${process.env.EMAIL_USER}>`,
+    from: `"CRM App" <${RESOLVED_USER}>`,
     to: to,
     subject: subject,
     html: body.replace(/\n/g, '<br>'),
     attachments: []
   };
 
-  // Process attachments if any
   if (attachments && attachments.length > 0) {
     console.log(`📎 Processing ${attachments.length} attachments...`);
-    
+
     for (const att of attachments) {
       try {
         if (att.source === 'saved' && att.id) {
-          // Get from database
           const savedAtt = await Attachment.findOne({
             _id: att.id,
             isDeleted: false
           });
-          
+
           if (savedAtt && savedAtt.filePath) {
-            // Check if file exists
             const fs = require('fs');
             if (fs.existsSync(savedAtt.filePath)) {
               mailOptions.attachments.push({
@@ -69,13 +93,14 @@ const sendEmailWithAttachments = async (to, subject, body, attachments = []) => 
                 path: savedAtt.filePath
               });
               console.log(`✅ Added saved attachment: ${savedAtt.originalName}`);
+            } else {
+              console.warn(`⚠️ Saved attachment file missing on disk: ${savedAtt.filePath}`);
             }
           }
         } else if (att.content) {
-          // For uploaded files (base64 content)
           const fileExtension = att.name ? att.name.split('.').pop() : 'file';
           const contentType = att.type || 'application/octet-stream';
-          
+
           mailOptions.attachments.push({
             filename: att.name || `attachment.${fileExtension}`,
             content: Buffer.from(att.content, 'base64'),
@@ -83,7 +108,6 @@ const sendEmailWithAttachments = async (to, subject, body, attachments = []) => 
           });
           console.log(`✅ Added uploaded attachment: ${att.name}`);
         } else if (att.url) {
-          // For file URLs
           mailOptions.attachments.push({
             filename: att.name || 'file',
             path: att.url
@@ -92,18 +116,15 @@ const sendEmailWithAttachments = async (to, subject, body, attachments = []) => 
         }
       } catch (attError) {
         console.error(`❌ Error processing attachment:`, attError);
-        // Continue with other attachments
       }
     }
   }
 
-  // Send the email
   const info = await transporter.sendMail(mailOptions);
   return info;
 };
 
-// ── Send email with attachments (supports both simple and attachment emails) ──
-// In routes/email.route.js - add better error handling
+// ── Send email with attachments ──
 router.post("/send-with-attachments", async (req, res) => {
   try {
     console.log('📧 Received email request:', {
@@ -114,33 +135,14 @@ router.post("/send-with-attachments", async (req, res) => {
 
     const { to, subject, body, attachments = [] } = req.body;
 
-    // Validate required fields
-    if (!to) {
-      return res.status(400).json({
-        success: false,
-        error: 'Recipient (to) is required'
-      });
-    }
+    if (!to) return res.status(400).json({ success: false, error: 'Recipient (to) is required' });
+    if (!subject) return res.status(400).json({ success: false, error: 'Subject is required' });
+    if (!body) return res.status(400).json({ success: false, error: 'Email body is required' });
 
-    if (!subject) {
-      return res.status(400).json({
-        success: false,
-        error: 'Subject is required'
-      });
-    }
-
-    if (!body) {
-      return res.status(400).json({
-        success: false,
-        error: 'Email body is required'
-      });
-    }
-
-    // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const recipientsList = to.split(',').map(email => email.trim());
     const invalidEmails = recipientsList.filter(email => !emailRegex.test(email));
-    
+
     if (invalidEmails.length > 0) {
       return res.status(400).json({
         success: false,
@@ -148,14 +150,12 @@ router.post("/send-with-attachments", async (req, res) => {
       });
     }
 
-    // Send email
     const info = await sendEmailWithAttachments(to, subject, body, attachments || []);
 
-    // Save to database
     const email = new Email({
       subject,
       body,
-      from: process.env.EMAIL_USER,
+      from: RESOLVED_USER,
       to,
       status: "Sent",
       attachments: attachments.map(a => a.name).join(', '),
@@ -167,6 +167,7 @@ router.post("/send-with-attachments", async (req, res) => {
       success: true,
       message: 'Email sent successfully',
       data: {
+        _id: email._id, // ✅ Returns the DB ID to the frontend
         messageId: info.messageId,
         to,
         subject,
@@ -176,15 +177,22 @@ router.post("/send-with-attachments", async (req, res) => {
 
   } catch (error) {
     console.error('❌ Send email error:', error);
+    let errorMessage = error.message || 'Failed to send email';
+    if (error.code === 'ETIMEDOUT' || error.code === 'ESOCKET') {
+      errorMessage = 'Could not connect to the mail server (timed out). Check host/port and firewall/network settings.';
+    } else if (error.code === 'EAUTH' || error.responseCode === 535) {
+      errorMessage = 'Mail server rejected the credentials. If using Gmail, make sure you are using an App Password.';
+    }
+
     res.status(500).json({
       success: false,
-      error: 'Failed to send email',
+      error: errorMessage,
       details: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }
 });
 
-// ── Simple email send (backward compatibility) ──
+// ── Simple email send ──
 router.post("/send", async (req, res) => {
   try {
     console.log('📧 Sending simple email...');
@@ -197,21 +205,20 @@ router.post("/send", async (req, res) => {
       });
     }
 
-    // Send email without attachments
     const info = await sendEmailWithAttachments(to, subject, body, []);
-
     console.log('✅ Email sent:', info.messageId);
 
-    // Save email to database
+    let newEmailId = null;
     try {
       const email = new Email({
         subject: subject,
         body: body,
-        from: process.env.EMAIL_USER,
+        from: RESOLVED_USER,
         to: to,
         status: "Sent"
       });
       await email.save();
+      newEmailId = email._id;
     } catch (dbError) {
       console.error('Failed to save email to database:', dbError);
     }
@@ -219,14 +226,17 @@ router.post("/send", async (req, res) => {
     res.json({
       success: true,
       message: 'Email sent successfully',
-      data: { messageId: info.messageId }
+      data: { 
+        _id: newEmailId, // ✅ Returns the DB ID to the frontend
+        messageId: info.messageId 
+      }
     });
 
   } catch (error) {
     console.error('❌ Send email error:', error);
     res.status(500).json({
       success: false,
-      error: 'Failed to send email',
+      error: error.message || 'Failed to send email',
       details: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }

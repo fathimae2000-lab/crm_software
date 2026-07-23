@@ -21,6 +21,7 @@ class ActivityService {
       type,
       entityType,
       entityId,
+      itemRef,         // ✅ Now we accept the itemRef if the frontend passes it
       details = {},
       description,
       activityDate,
@@ -42,53 +43,58 @@ class ActivityService {
       throw new Error("Invalid entity type.");
     }
 
-    let subItem;
+    let subItemId = itemRef; // ✅ Default to the passed itemRef
 
-    switch (type) {
-      case "Call":
-        subItem = await Call.create({
-          connected:   activityData.connected,
-          callOutcome: activityData.callOutcome,
-          callDate:    activityData.callDate,
-          note:        activityData.details?.note || "",
-        });
-        break;
-      case "Note":
-        subItem = await Note.create({
-          content: details.content || activityData.content,
-          author: details.author || "Admin",
-        });
-        break;
-      case "Email":
-        subItem = await Email.create(details);
-        break;
-      case "Meeting":
-        subItem = await Meeting.create({
-          title: details.title,
-          startDate: details.startDate,
-          endDate: details.endDate,
-          attendees: details.attendees,       // array of ObjectIds
-          location: details.location,
-          reminder: details.reminder,
-          note: details.note,
-        });
-        break;
-      case "Task":                              
-        subItem = await Task.create({
-          title: title,
-          assignedTo: assignedTo,
-          description: description || details.note || "",
-          dueDate: dueDate,
-          priority: priority,
-        });
-        break;
-      default:
-        throw new Error("Invalid activity type.");
+    // ✅ If no itemRef was passed, create the sub-item (Legacy behavior for calls/notes/tasks)
+    if (!subItemId) {
+      let subItem;
+      switch (type) {
+        case "Call":
+          subItem = await Call.create({
+            connected:   activityData.connected,
+            callOutcome: activityData.callOutcome,
+            callDate:    activityData.callDate,
+            note:        activityData.details?.note || "",
+          });
+          break;
+        case "Note":
+          subItem = await Note.create({
+            content: details.content || activityData.content,
+            author: details.author || "Admin",
+          });
+          break;
+        case "Email":
+          subItem = await Email.create(details);
+          break;
+        case "Meeting":
+          subItem = await Meeting.create({
+            title: details.title,
+            startDate: details.startDate,
+            endDate: details.endDate,
+            attendees: details.attendees,       
+            location: details.location,
+            reminder: details.reminder,
+            note: details.note,
+          });
+          break;
+        case "Task":                              
+          subItem = await Task.create({
+            title: title,
+            assignedTo: assignedTo,
+            description: description || details.note || "",
+            dueDate: dueDate,
+            priority: priority,
+          });
+          break;
+        default:
+          throw new Error("Invalid activity type.");
+      }
+      subItemId = subItem._id;
     }
 
     const finalActivityData = {
       type,
-      itemRef: subItem._id,
+      itemRef: subItemId, // ✅ Will use the real Email ID passed from the frontend
       description: description || details.note || details.content || details.body || details.description || "",
       activityDate: activityDate || Date.now(),
       [entityType]: entityId,
