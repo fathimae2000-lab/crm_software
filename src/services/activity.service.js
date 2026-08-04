@@ -21,7 +21,7 @@ class ActivityService {
       type,
       entityType,
       entityId,
-      itemRef,         // ✅ Now we accept the itemRef if the frontend passes it
+      itemRef,       
       details = {},
       description,
       activityDate,
@@ -94,7 +94,7 @@ class ActivityService {
 
     const finalActivityData = {
       type,
-      itemRef: subItemId, // ✅ Will use the real Email ID passed from the frontend
+      itemRef: subItemId, 
       description: description || details.note || details.content || details.body || details.description || "",
       activityDate: activityDate || Date.now(),
       [entityType]: entityId,
