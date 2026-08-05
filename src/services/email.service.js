@@ -37,14 +37,14 @@ class EmailService {
           socketTimeout: 15000,     // time of inactivity before killing the socket
         });
 
-        // Verify connection
-        this.transporter.verify((error, success) => {
-          if (error) {
-            console.error('❌ SMTP connection failed:', error.message);
-          } else {
-            console.log('✅ SMTP server is ready to send emails');
-          }
-        });
+      this.transporter.verify((error, success) => {
+  if (error) {
+    console.error("SMTP VERIFY ERROR:");
+    console.error(error);
+  } else {
+    console.log("SMTP Ready");
+  }
+});
 
         console.log('✅ SMTP configured successfully');
       } else {
