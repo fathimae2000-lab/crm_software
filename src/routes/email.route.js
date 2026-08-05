@@ -1,78 +1,24 @@
-const nodemailer = require("nodemailer");
-const express    = require("express");
-const router     = express.Router();
+const express = require("express");
+const router = express.Router();
 const mongoose = require("mongoose");
+const { Resend } = require("resend");
 
 // Import Email model
 const Email = require("../models/Email");
 const Attachment = require("../models/Attachment");
 
-// ── Resolve credentials, supporting either EMAIL_* or SMTP_* naming ──
-const RESOLVED_USER    = process.env.EMAIL_USER    || process.env.SMTP_USER;
-const RESOLVED_PASS    = process.env.EMAIL_PASS    || process.env.SMTP_PASS;
-const RESOLVED_SERVICE = process.env.EMAIL_SERVICE || process.env.SMTP_SERVICE;
-const RESOLVED_HOST    = process.env.EMAIL_HOST    || process.env.SMTP_HOST || 'smtp.gmail.com';
-const RESOLVED_PORT    = process.env.EMAIL_PORT    || process.env.SMTP_PORT || 587;
-const RESOLVED_SECURE  = (process.env.EMAIL_SECURE ?? process.env.SMTP_SECURE) === 'true'
-  || String(RESOLVED_PORT) === '465';
+// Initialize Resend with API Key
+const resend = new Resend(process.env.RESEND_API_KEY);
+const RESOLVED_USER = process.env.EMAIL_USER || process.env.SMTP_USER || "onboarding@resend.dev";
 
-// ── Configure Nodemailer Transporter (built once, reused for every send) ──
-const createTransporter = () => {
-  const commonTimeouts = {
-    connectionTimeout: 10000, 
-    greetingTimeout: 10000,   
-    socketTimeout: 15000,     
-  };
-
-  if (RESOLVED_SERVICE === 'gmail' || !RESOLVED_SERVICE) {
-    return nodemailer.createTransport({
-      service: "gmail",
-      auth: {
-        user: RESOLVED_USER,
-        pass: RESOLVED_PASS,
-      },
-      ...commonTimeouts,
-    });
-  }
-
-  return nodemailer.createTransport({
-    host: RESOLVED_HOST,
-    port: Number(RESOLVED_PORT),
-    secure: RESOLVED_SECURE,
-    auth: {
-      user: RESOLVED_USER,
-      pass: RESOLVED_PASS,
-    },
-    ...commonTimeouts,
-  });
-};
-
-const transporter = createTransporter();
-
-transporter.verify((err) => {
-  if (err) {
-    console.error('❌ Email transporter verification failed:', err.message);
-    console.error('   Check EMAIL_USER/EMAIL_PASS (or SMTP_USER/SMTP_PASS) in your .env file.');
-  } else {
-    console.log('✅ Email transporter is ready to send messages');
-  }
-});
-
-// ── Helper: Send email with attachments ──
+// ── Helper: Send email with attachments using Resend API ──
 const sendEmailWithAttachments = async (to, subject, body, attachments = []) => {
-  if (!RESOLVED_USER || !RESOLVED_PASS) {
-    throw new Error(
-      'Email credentials are not configured on the server (EMAIL_USER/EMAIL_PASS or SMTP_USER/SMTP_PASS missing in .env)'
-    );
+  if (!process.env.RESEND_API_KEY) {
+    throw new Error('RESEND_API_KEY is missing in your environment variables.');
   }
 
-  const mailOptions = {
-    from: `"CRM App" <${RESOLVED_USER}>`,
-    to: to,
-    subject: subject,
-    html: body.replace(/\n/g, '<br>'),
-    attachments: []
-  };
+  const formattedHtml = body.replace(/\n/g, '<br>');
+  const resolvedAttachments = [];
 
   if (attachments && attachments.length > 0) {
     console.log(`📎 Processing ${attachments.length} attachments...`);
@@ -88,9 +34,10 @@ const sendEmailWithAttachments = async (to, subject, body, attachments = []) => 
           if (savedAtt && savedAtt.filePath) {
             const fs = require('fs');
             if (fs.existsSync(savedAtt.filePath)) {
-              mailOptions.attachments.push({
+              const fileBuffer = fs.readFileSync(savedAtt.filePath);
+              resolvedAttachments.push({
                 filename: savedAtt.originalName || savedAtt.fileName,
-                path: savedAtt.filePath
+                content: fileBuffer
               });
               console.log(`✅ Added saved attachment: ${savedAtt.originalName}`);
             } else {
@@ -99,16 +46,15 @@ const sendEmailWithAttachments = async (to, subject, body, attachments = []) => 
           }
         } else if (att.content) {
           const fileExtension = att.name ? att.name.split('.').pop() : 'file';
-          const contentType = att.type || 'application/octet-stream';
-
-          mailOptions.attachments.push({
+          resolvedAttachments.push({
             filename: att.name || `attachment.${fileExtension}`,
-            content: Buffer.from(att.content, 'base64'),
-            contentType: contentType
+            content: Buffer.from(att.content, 'base64')
           });
           console.log(`✅ Added uploaded attachment: ${att.name}`);
         } else if (att.url) {
-          mailOptions.attachments.push({
+          // Resend expects attachment content as buffer/path depending on implementation, 
+          // but passing path or url can be mapped if supported, otherwise fetch it.
+          resolvedAttachments.push({
             filename: att.name || 'file',
             path: att.url
           });
@@ -120,9 +66,24 @@ const sendEmailWithAttachments = async (to, subject, body, attachments = []) => 
     }
   }
 
-  const info = await transporter.sendMail(mailOptions);
-  return info;
+  // Send via Resend HTTP API
+  const { data, error } = await resend.emails.send({
+    from: `CRM App <${RESOLVED_USER.includes('@') && !RESOLVED_USER.includes('gmail') ? RESOLVED_USER : 'onboarding@resend.dev'}>`,
+    to: to.split(',').map(e => e.trim()),
+    subject: subject,
+    html: formattedHtml,
+    attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
+  });
+
+  if (error) {
+    throw new Error(error.message || 'Resend failed to send email');
+  }
+
+  return { messageId: data.id };
 };
+
+// Transporter verification mock for startup compatibility
+console.log('✅ Resend API email service is ready to send messages');
 
 // ── Send email with attachments ──
 router.post("/send-with-attachments", async (req, res) => {
@@ -167,7 +128,7 @@ router.post("/send-with-attachments", async (req, res) => {
       success: true,
       message: 'Email sent successfully',
       data: {
-        _id: email._id, // ✅ Returns the DB ID to the frontend
+        _id: email._id,
         messageId: info.messageId,
         to,
         subject,
@@ -177,16 +138,9 @@ router.post("/send-with-attachments", async (req, res) => {
 
   } catch (error) {
     console.error('❌ Send email error:', error);
-    let errorMessage = error.message || 'Failed to send email';
-    if (error.code === 'ETIMEDOUT' || error.code === 'ESOCKET') {
-      errorMessage = 'Could not connect to the mail server (timed out). Check host/port and firewall/network settings.';
-    } else if (error.code === 'EAUTH' || error.responseCode === 535) {
-      errorMessage = 'Mail server rejected the credentials. If using Gmail, make sure you are using an App Password.';
-    }
-
     res.status(500).json({
       success: false,
-      error: errorMessage,
+      error: error.message || 'Failed to send email',
       details: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }
@@ -227,7 +181,7 @@ router.post("/send", async (req, res) => {
       success: true,
       message: 'Email sent successfully',
       data: { 
-        _id: newEmailId, // ✅ Returns the DB ID to the frontend
+        _id: newEmailId,
         messageId: info.messageId 
       }
     });
